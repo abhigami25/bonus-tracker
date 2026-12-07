@@ -881,9 +881,11 @@ $('csvBtn').addEventListener('click',()=>{const cols=['store','week','date','sal
 
 // ================= cloud sync (optional, Firebase) =================
 // Turned on only when window.TRACKER_FIREBASE_CONFIG is filled in (see README).
-const SYNC={adapter:null,uid:null,email:null,state:'off',cloudMeta:undefined,cloudWeeks:undefined,unsub:null,merged:false,err:''};
+const SYNC={adapter:null,uid:null,email:null,state:'off',cloudMeta:undefined,cloudWeeks:undefined,metaSrv:false,weeksSrv:false,unsub:null,merged:false,err:''};
 const metaOf=d=>({profile:d.profile,goals:d.goals,stores:d.stores});
-const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+// order-insensitive compare (Firestore may return object keys in a different order)
+const canon=v=>v===null||typeof v!=='object'?JSON.stringify(v===undefined?null:v):Array.isArray(v)?'['+v.map(canon).join(',')+']':'{'+Object.keys(v).sort().filter(k=>v[k]!==undefined).map(k=>JSON.stringify(k)+':'+canon(v[k])).join(',')+'}';
+const same=(a,b)=>canon(a)===canon(b);
 function loadScript(src){return new Promise((res,rej)=>{const t=document.createElement('script');t.src=src;t.async=true;t.onload=res;t.onerror=()=>rej(new Error('Could not load '+src));document.head.append(t)})}
 async function firebaseAdapter(cfg){
   const base='https://www.gstatic.com/firebasejs/10.12.2/';
@@ -904,7 +906,7 @@ async function firebaseAdapter(cfg){
       return()=>{a();b()}},
     write:(uid,ops)=>{const jobs=[];for(let i=0;i<ops.length;i+=400){const bt=fs.batch();for(const op of ops.slice(i,i+400)){const ref=op.meta?u(uid).collection('meta').doc('main'):u(uid).collection('weeks').doc(op.id);if(op.del)bt.delete(ref);else bt.set(ref,op.data)}jobs.push(bt.commit())}return Promise.all(jobs)}
   }}
-function setSync(state,err){SYNC.state=state;if(err!==undefined)SYNC.err=err;renderSyncUI()}
+function setSync(state,err){SYNC.state=state;if(err!==undefined)SYNC.err=err;else if(state==='synced')SYNC.err='';renderSyncUI()}
 function friendlyAuthErr(e){const c=(e&&e.code)||'';
   if(/invalid-credential|wrong-password|user-not-found|invalid-login/.test(c))return'Email or password is not right.';
   if(/email-already-in-use/.test(c))return'An account with this email already exists. Use Sign in.';
@@ -945,10 +947,13 @@ function applyCloud(){
   render();
 }
 function startWatch(){
-  if(SYNC.unsub)SYNC.unsub();SYNC.merged=false;SYNC.cloudMeta=undefined;SYNC.cloudWeeks=undefined;setSync('loading');
+  if(SYNC.unsub)SYNC.unsub();SYNC.merged=false;SYNC.cloudMeta=undefined;SYNC.cloudWeeks=undefined;SYNC.metaSrv=false;SYNC.weeksSrv=false;setSync('loading');
+  // The first merge waits until BOTH the store list and the weeks have come from the server (not an empty offline cache),
+  // so a new phone can never overwrite the account with its empty data.
+  const after=(pending,cache)=>{if(SYNC.merged||(SYNC.metaSrv&&SYNC.weeksSrv))applyCloud();if(SYNC.merged&&!pending&&!cache&&SYNC.state!=='error')setSync('synced');else if(!SYNC.merged&&navigator.onLine===false)setSync('loading','Waiting for internet to load your account. Your entries are still saved on this device.')};
   SYNC.unsub=SYNC.adapter.watch(SYNC.uid,
-    (m,pending,cache)=>{SYNC.cloudMeta=m?JSON.parse(JSON.stringify(m)):null;if(SYNC.merged||!cache||navigator.onLine===false)applyCloud();if(!pending&&!cache)setSync('synced')},
-    (w,pending,cache)=>{SYNC.cloudWeeks=JSON.parse(JSON.stringify(w));if(SYNC.merged||!cache||navigator.onLine===false)applyCloud();if(!pending&&!cache&&SYNC.state!=='error')setSync('synced')},
+    (m,pending,cache)=>{SYNC.cloudMeta=m?JSON.parse(JSON.stringify(m)):null;if(!cache)SYNC.metaSrv=true;after(pending,cache)},
+    (w,pending,cache)=>{SYNC.cloudWeeks=JSON.parse(JSON.stringify(w));if(!cache)SYNC.weeksSrv=true;after(pending,cache)},
     e=>setSync('error','Sync stopped: '+((e&&e.message)||'error')+'. Check the Firestore rules in the README.'));
 }
 async function initCloud(){
